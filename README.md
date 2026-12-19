@@ -72,6 +72,11 @@ cargo test --release   # 运行 .qdr 解析 / 导出回环测试
 - `vendor/windui/` — vendored windui 0.40.0（含单缓冲软件光栅补丁，保留上游 MIT / Apache-2.0 许可）
 - `assets/screenshot.png` — 使用演示目录渲染的界面截图（不包含真实个人路径）
 
+## 开发说明
+
+- **Agent Harness**：本项目在豆包办公模式（Doubao Work）的 Agent Harness 中开发完成。由单一主 Agent 驱动本地工具调用循环，使用文件读写、PowerShell 命令执行、Cargo 构建与单元测试、界面截图验证等能力；构建和测试均在本地 Windows 环境执行。
+- **使用模型**：代码生成、问题分析与文档编写由豆包大模型（Doubao）完成，具体服务端模型版本由平台维护，仓库不固定或声明模型版本号。
+
 ## 测试记录
 
 - `cargo test --release`：`.qdr` 解析 / 导出回环测试全部通过。
