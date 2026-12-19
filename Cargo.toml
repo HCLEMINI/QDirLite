@@ -4,6 +4,7 @@ version = "0.6.0"
 edition = "2021"
 description = "A lightweight dual-pane, tabbed Windows file manager built with Rust and windui."
 license = "MIT"
+authors = ["HCLEMINI", "Doubao", "DeepSeek"]
 repository = "https://github.com/HCLEMINI/QDirLite"
 build = "build.rs"
 
