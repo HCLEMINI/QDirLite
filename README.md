@@ -2,6 +2,8 @@
 
 基于 Rust + [windui](https://crates.io/crates/windui) 的轻量级 Windows 双栏多标签文件管理器，参考 Q-Dir 的使用习惯，界面完全由 windui 原生渲染，不使用 WebView / Electron。
 
+![QDirLite 界面截图](assets/screenshot.png)
+
 ## 功能
 
 - 左右双栏，每栏独立多标签、独立前进 / 后退 / 上一级 / 刷新历史。
@@ -68,6 +70,7 @@ cargo test --release   # 运行 .qdr 解析 / 导出回环测试
 - `src/util.rs` — 路径 / 时间 / 文件操作辅助
 - `app.ico` / `app-icon.png` / `app-icon-256.png` / `app-icon-64.png` / `app.res` / `app.manifest` — 图标与资源
 - `vendor/windui/` — vendored windui 0.40.0（含单缓冲软件光栅补丁，保留上游 MIT / Apache-2.0 许可）
+- `assets/screenshot.png` — 使用演示目录渲染的界面截图（不包含真实个人路径）
 
 ## 测试记录
 
