@@ -285,6 +285,33 @@ fn file_menu_items(shared: Shared, tx: Sender<AppMsg>) -> Vec<MenuItem> {
         false,
     ));
     items.push(MenuItem::separator());
+    let autostart_on = sys::is_autostart_enabled();
+    let sh = shared.clone();
+    items.push(MenuItem::run(
+        "开机自启动",
+        move |ctx| {
+            let enable = !autostart_on;
+            match sys::set_autostart(enable) {
+                Ok(()) => {
+                    let msg = if enable {
+                        "已开启开机自启动"
+                    } else {
+                        "已关闭开机自启动"
+                    };
+                    {
+                        let mut c = sh.0.borrow_mut();
+                        c.set_msg(msg);
+                        c.publish();
+                    }
+                    ctx.toast_ok(msg);
+                    ctx.mark_dirty_all();
+                }
+                Err(e) => ctx.toast_err(e),
+            }
+        },
+        autostart_on,
+    ));
+    items.push(MenuItem::separator());
     items.push(MenuItem::run(
         "退出 QDirLite",
         move |ctx| ctx.request_close(),
@@ -835,7 +862,7 @@ fn build_dialogs(shared: Shared) -> Vec<Element> {
             Element::label(
                 "基于 Rust + windui 0.40.0 重写的原生 GUI 版本：左右双栏、每栏多标签、标签自动换行、\
                  文件虚拟列表与系统图标、Q-Dir 12.28 .qdr 配置导入与保存、文件复制/剪切/粘贴/重命名/回收站 / 新建文件夹、\
-                 地址栏与常用快捷键。",
+                 地址栏与常用快捷键、右键在资源管理器中打开/查看属性、开机自启动开关。",
             )
             .font_size(12.5)
             .fg(color(C_SUBTEXT)),
@@ -953,6 +980,22 @@ fn handle_shortcut(ctx: &windui::event::ShortcutCtx, ev: &windui::event::KeyEven
         return false;
     }
     let p = c.model.active;
+    if ev.key == Key::Enter {
+        let pending = c.open_selected(p);
+        drop(c);
+        if let Some(path) = pending {
+            if let Err(err) = sys::open_with_shell(&path) {
+                let name = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let mut c = shared.0.borrow_mut();
+                c.set_msg(format!("{}：{}", err, name));
+                c.publish();
+            }
+        }
+        return true;
+    }
     match ev.key {
         Key::F(6) => {
             let other = 1 - p;
@@ -972,10 +1015,6 @@ fn handle_shortcut(ctx: &windui::event::ShortcutCtx, ev: &windui::event::KeyEven
                 c.set_msg(e);
                 c.publish();
             }
-            true
-        }
-        Key::Enter => {
-            c.open_selected(p);
             true
         }
         Key::Backspace => {
@@ -1128,6 +1167,17 @@ fn main() {
             c.persist();
         }
         true
+    });
+
+    // 自动刷新：窗口重新获得焦点时刷新左右两栏当前标签页
+    let sh_focus = shared.clone();
+    app = app.on_window_activated(move |ctx, active| {
+        if active {
+            {
+                sh_focus.0.borrow_mut().refresh_visible();
+            }
+            ctx.mark_dirty_all();
+        }
     });
 
     // Global shortcuts

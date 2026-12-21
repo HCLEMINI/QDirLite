@@ -462,6 +462,20 @@ impl Default for FileHits {
     }
 }
 
+fn schedule_open_with_shell(ctx: &mut EventCtx, sh: Shared, path: std::path::PathBuf) {
+    ctx.defer_blocking(move || {
+        if let Err(err) = sys::open_with_shell(&path) {
+            let name = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let mut c = sh.0.borrow_mut();
+            c.set_msg(format!("{}：{}", err, name));
+            c.publish();
+        }
+    });
+}
+
 pub struct FileList {
     shared: Shared,
     pane: usize,
@@ -562,18 +576,14 @@ impl FileList {
     fn build_menu(self_shared: &Shared, pane: usize, row: Option<usize>) -> Vec<windui::event::MenuItem> {
         use windui::event::MenuItem;
         let has_sel = row.is_some();
-        let is_dir_sel = row
-            .and_then(|i| {
-                self_shared
-                    .0
-                    .borrow()
-                    .model
-                    .panes[pane]
-                    .active_tab()
-                    .and_then(|t| t.entries.get(i))
-                    .map(|e| e.is_dir || e.is_drive)
-            })
-            .unwrap_or(false);
+        let entry_info = row.and_then(|i| {
+            let core = self_shared.0.borrow();
+            core.model.panes[pane]
+                .active_tab()
+                .and_then(|t| t.entries.get(i))
+                .map(|e| (e.path.clone(), e.is_dir || e.is_drive))
+        });
+        let is_dir_sel = entry_info.as_ref().map(|(_, is_dir)| *is_dir).unwrap_or(false);
         let (in_pc, has_clip, sel_is_drive) = {
             let core = self_shared.0.borrow();
             let in_pc = core.model.panes[pane]
@@ -599,10 +609,14 @@ impl FileList {
                 MenuItem::run(
                     "打开",
                     move |ctx| {
-                        {
+                        let pending = {
                             let mut c = sh.0.borrow_mut();
-                            c.open_entry_at(pane, i);
+                            let pending = c.open_entry_at(pane, i);
                             c.publish();
+                            pending
+                        };
+                        if let Some(path) = pending {
+                            schedule_open_with_shell(ctx, sh.clone(), path);
                         }
                         ctx.mark_dirty_all();
                     },
@@ -622,6 +636,44 @@ impl FileList {
                             }
                             ctx.mark_layout_dirty();
                             ctx.mark_dirty_all();
+                        },
+                        false,
+                    )
+                    .enabled(has_sel),
+                );
+            }
+            if let Some((target_path, is_dir_or_drive)) = entry_info {
+                let reveal_path = target_path.clone();
+                items.push(
+                    MenuItem::run(
+                        if is_dir_or_drive {
+                            "在资源管理器中打开"
+                        } else {
+                            "在资源管理器中显示"
+                        },
+                        move |ctx| {
+                            if let Err(e) = sys::reveal_in_explorer(&reveal_path, is_dir_or_drive) {
+                                ctx.toast_err(e);
+                            }
+                        },
+                        false,
+                    )
+                    .enabled(has_sel),
+                );
+                let sh = self_shared.clone();
+                items.push(
+                    MenuItem::run(
+                        "查看属性",
+                        move |ctx| {
+                            let path = target_path.clone();
+                            let sh = sh.clone();
+                            ctx.defer_blocking(move || {
+                                if let Err(e) = sys::show_properties(&path) {
+                                    let mut c = sh.0.borrow_mut();
+                                    c.set_msg(e);
+                                    c.publish();
+                                }
+                            });
                         },
                         false,
                     )
@@ -1154,10 +1206,15 @@ impl Widget for FileList {
                 // row click / double click
                 if let Some(idx) = self.row_at(p.pos) {
                     if p.click_count >= 2 {
-                        {
+                        let pending = {
                             let mut core = self.shared.0.borrow_mut();
                             core.select_row(self.pane, idx);
-                            core.open_entry_at(self.pane, idx);
+                            let pending = core.open_entry_at(self.pane, idx);
+                            core.publish();
+                            pending
+                        };
+                        if let Some(path) = pending {
+                            schedule_open_with_shell(ctx, self.shared.clone(), path);
                         }
                         ctx.mark_dirty_all();
                     } else {

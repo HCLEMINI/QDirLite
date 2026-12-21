@@ -524,6 +524,18 @@ impl Core {
         }
     }
 
+    /// 窗口重新获得焦点时调用：只刷新当前可见的两个标签页，
+    /// 保留各自选中项与滚动位置，不覆盖状态栏消息。
+    pub fn refresh_visible(&mut self) {
+        let hidden = self.model.show_hidden;
+        for pane in &mut self.model.panes {
+            if let Some(tab) = pane.active_tab_mut() {
+                tab.reload(hidden, true);
+            }
+        }
+        self.publish();
+    }
+
     pub fn toggle_hidden(&mut self) {
         self.model.show_hidden = !self.model.show_hidden;
         self.refresh_all();
@@ -544,9 +556,13 @@ impl Core {
     }
 
     pub fn activate_tab(&mut self, p: usize, idx: usize) {
+        let hidden = self.model.show_hidden;
         let pane = &mut self.model.panes[p];
         if idx < pane.tabs.len() {
             pane.active = idx;
+            if let Some(tab) = pane.active_tab_mut() {
+                tab.reload(hidden, true);
+            }
             self.model.active = p;
             self.publish();
             self.persist();
@@ -600,21 +616,21 @@ impl Core {
 
     // ------------------------------------------------------------------ 打开/选择
 
-    pub fn open_entry_at(&mut self, p: usize, idx: usize) {
-        let Some(e) = self
+    /// 目录/驱动器直接在当前标签内导航；普通文件返回路径，
+    /// 由调用方在释放 RefCell 借用后交给 Shell 打开，避免 Shell 启动期间
+    /// 消息泵重入导致 UI 卡死或 RefCell 借用冲突。
+    pub fn open_entry_at(&mut self, p: usize, idx: usize) -> Option<PathBuf> {
+        let e = self
             .model
             .panes[p]
             .active_tab()
             .and_then(|t| t.entries.get(idx))
-            .cloned()
-        else {
-            return;
-        };
+            .cloned()?;
         if e.is_dir || e.is_drive {
             self.navigate(p, e.path.clone(), true);
-        } else if let Err(err) = sys::open_with_shell(&e.path) {
-            self.set_msg(format!("{}：{}", err, e.name));
-            self.publish();
+            None
+        } else {
+            Some(e.path)
         }
     }
 
@@ -642,13 +658,9 @@ impl Core {
         self.persist();
     }
 
-    pub fn open_selected(&mut self, p: usize) {
-        let Some(tab) = self.model.panes[p].active_tab() else {
-            return;
-        };
-        if let Some(idx) = tab.selected {
-            self.open_entry_at(p, idx);
-        }
+    pub fn open_selected(&mut self, p: usize) -> Option<PathBuf> {
+        let idx = self.model.panes[p].active_tab().and_then(|t| t.selected)?;
+        self.open_entry_at(p, idx)
     }
 
     pub fn select_row(&mut self, p: usize, idx: usize) {
