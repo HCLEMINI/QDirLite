@@ -51,6 +51,7 @@ enum TabHit {
 struct TabBarCache {
     hits: Vec<(Rect, TabHit)>,
     widths: Vec<i32>,
+    tab_rects: Vec<Rect>,
 }
 
 pub struct TabBar {
@@ -59,6 +60,11 @@ pub struct TabBar {
     hover_tab: Cell<i32>,
     hover_close: Cell<i32>,
     hover_plus: Cell<bool>,
+    press_tab: Cell<i32>,
+    press_pos: Cell<(i32, i32)>,
+    drag_active: Cell<bool>,
+    drag_to: Cell<i32>,
+    drag_marker: Cell<Rect>,
     cache: RefCell<TabBarCache>,
 }
 
@@ -70,11 +76,101 @@ impl TabBar {
             hover_tab: Cell::new(-1),
             hover_close: Cell::new(-1),
             hover_plus: Cell::new(false),
+            press_tab: Cell::new(-1),
+            press_pos: Cell::new((0, 0)),
+            drag_active: Cell::new(false),
+            drag_to: Cell::new(-1),
+            drag_marker: Cell::new(Rect::default()),
             cache: RefCell::new(TabBarCache {
                 hits: Vec::new(),
                 widths: Vec::new(),
+                tab_rects: Vec::new(),
             }),
         }
+    }
+
+    /// 根据指针位置计算拖放落点（最终索引与插入指示条位置）。
+    /// 返回 true 表示指示状态发生变化，需要重绘。
+    fn update_drag_target(&self, pos: Point) -> bool {
+        let cache = self.cache.borrow();
+        let rects = &cache.tab_rects;
+        let n = rects.len();
+        let from = self.press_tab.get();
+        if n == 0 || from < 0 || (from as usize) >= n {
+            return false;
+        }
+        let from = from as usize;
+
+        // 按行分组：windui 的标签等宽等高，行内 y 相同。
+        let mut row_start = 0usize;
+        let mut best_row_start = 0usize;
+        let mut best_dist = i32::MAX;
+        while row_start < n {
+            let mut row_end = row_start + 1;
+            while row_end < n && rects[row_end].y == rects[row_start].y {
+                row_end += 1;
+            }
+            let r = rects[row_start];
+            let top = r.y;
+            let bottom = r.y + r.h;
+            let dist = if pos.y < top {
+                top - pos.y
+            } else if pos.y > bottom {
+                pos.y - bottom
+            } else {
+                0
+            };
+            if dist < best_dist {
+                best_dist = dist;
+                best_row_start = row_start;
+            }
+            row_start = row_end;
+        }
+
+        // 拖出标签栏上下范围时取消落点，避免松手时意外排序。
+        if best_dist > 14 {
+            let changed = self.drag_to.get() != -1 || self.drag_marker.get().w > 0;
+            self.drag_to.set(-1);
+            self.drag_marker.set(Rect::default());
+            return changed;
+        }
+
+        let row_y = rects[best_row_start].y;
+        let mut row_end = best_row_start + 1;
+        while row_end < n && rects[row_end].y == row_y {
+            row_end += 1;
+        }
+        let row_len = row_end - best_row_start;
+        let mut gap_in_row = row_len;
+        for (k, r) in rects[best_row_start..row_end].iter().enumerate() {
+            if pos.x < r.x + r.w / 2 {
+                gap_in_row = k;
+                break;
+            }
+        }
+        let gap = best_row_start + gap_in_row;
+        let to = if gap > from { gap - 1 } else { gap };
+        let marker = if to != from {
+            let x = if gap_in_row == 0 {
+                rects[best_row_start].x - 2
+            } else if gap_in_row == row_len {
+                let last = rects[row_end - 1];
+                last.x + last.w + 1
+            } else {
+                let left = rects[best_row_start + gap_in_row - 1];
+                let right = rects[best_row_start + gap_in_row];
+                (left.x + left.w + right.x) / 2 - 1
+            };
+            Rect::new(x, row_y + 3, 3, TAB_H - 6)
+        } else {
+            Rect::default()
+        };
+        let new_to = if marker.w > 0 { to as i32 } else { -1 };
+        let old_to = self.drag_to.get();
+        let old_marker = self.drag_marker.get();
+        self.drag_to.set(new_to);
+        self.drag_marker.set(marker);
+        old_to != new_to || old_marker != marker
     }
 
     fn compute_widths(&self, text: &mut dyn TextEngine) -> Vec<i32> {
@@ -203,14 +299,37 @@ impl Widget for TabBar {
         let lay = layout_tabs(content.w, widths_ref);
         let ox = content.x;
         let oy = content.y;
+        let drag_active = self.drag_active.get();
+        let drag_from = if drag_active { self.press_tab.get() } else { -1 };
+        let mut tab_rects: Vec<Rect> = Vec::with_capacity(lay.rects.len());
 
         let mut hits: Vec<(Rect, TabHit)> = vec![(content, TabHit::Blank)];
         for (i, r0) in lay.rects.iter().enumerate() {
             let r = Rect::new(ox + r0.x, oy + r0.y, r0.w, r0.h);
+            tab_rects.push(r);
             let is_active = i == active_idx;
-            let hovered = self.hover_tab.get() == i as i32;
-            let close_hover = self.hover_close.get() == i as i32;
-            if is_active {
+            let is_dragging = drag_active && i as i32 == drag_from;
+            let hovered = !drag_active && self.hover_tab.get() == i as i32;
+            let close_hover = !drag_active && self.hover_close.get() == i as i32;
+            if is_dragging {
+                canvas.fill_round_rect(
+                    r.x as f32,
+                    r.y as f32,
+                    r.w as f32,
+                    r.h as f32,
+                    10.0,
+                    &paint(C_ACCENT_SOFT),
+                );
+                canvas.stroke_round_rect(
+                    r.x as f32 + 0.75,
+                    r.y as f32 + 0.75,
+                    r.w as f32 - 1.5,
+                    r.h as f32 - 1.5,
+                    10.0,
+                    1.5,
+                    &paint(C_ACCENT),
+                );
+            } else if is_active {
                 canvas.fill_round_rect(
                     r.x as f32,
                     r.y as f32,
@@ -240,7 +359,7 @@ impl Widget for TabBar {
             }
             let (label, _) = &tabs_info[i];
             let ts = TextStyle::new(12.5).with_weight(if is_active { 600 } else { 500 });
-            let color = if is_active {
+            let color = if is_active || is_dragging {
                 Color::hex(C_ACCENT)
             } else if hovered {
                 Color::hex(0x334155)
@@ -252,7 +371,7 @@ impl Widget for TabBar {
             canvas.draw_text(&shown, label_rect, color, Align::Start, &ts);
 
             // small × close affordance: active, hovered, or close-hovered tabs
-            let show_close = is_active || hovered || close_hover;
+            let show_close = (is_active || hovered || close_hover) && !drag_active;
             let cr = Rect::new(r.x + r.w - 24, r.y + (TAB_H - 16) / 2, 16, 16);
             if show_close {
                 if close_hover {
@@ -275,7 +394,7 @@ impl Widget for TabBar {
                 canvas.draw_line(cx - 3.0, cy - 3.0, cx + 3.0, cy + 3.0, 1.4, &Paint::fill(pc));
                 canvas.draw_line(cx + 3.0, cy - 3.0, cx - 3.0, cy + 3.0, 1.4, &Paint::fill(pc));
             }
-            if is_active {
+            if is_active && !is_dragging {
                 // accent underline inside the active tab
                 canvas.fill_round_rect(
                     (r.x + 12) as f32,
@@ -310,7 +429,23 @@ impl Widget for TabBar {
         canvas.draw_line(px, py - 5.0, px, py + 5.0, 1.8, &pc);
         hits.push((pr, TabHit::Plus));
 
-        self.cache.borrow_mut().hits = hits;
+        if drag_active {
+            let marker = self.drag_marker.get();
+            if marker.w > 0 {
+                canvas.fill_round_rect(
+                    marker.x as f32,
+                    marker.y as f32,
+                    marker.w as f32,
+                    marker.h as f32,
+                    1.5,
+                    &paint(C_ACCENT),
+                );
+            }
+        }
+
+        let mut cache = self.cache.borrow_mut();
+        cache.hits = hits;
+        cache.tab_rects = tab_rects;
     }
 
     fn on_event(&mut self, ctx: &mut EventCtx, ev: &Event) -> bool {
@@ -319,6 +454,26 @@ impl Widget for TabBar {
         };
         match p.kind {
             PointerKind::Move => {
+                if self.press_tab.get() >= 0 {
+                    if !self.drag_active.get() {
+                        let (sx, sy) = self.press_pos.get();
+                        let dx = p.pos.x - sx;
+                        let dy = p.pos.y - sy;
+                        if dx * dx + dy * dy >= 36 {
+                            self.drag_active.set(true);
+                            self.hover_tab.set(-1);
+                            self.hover_close.set(-1);
+                            self.hover_plus.set(false);
+                            ctx.mark_dirty();
+                        }
+                    }
+                    if self.drag_active.get() {
+                        if self.update_drag_target(p.pos) {
+                            ctx.mark_dirty();
+                        }
+                        return true;
+                    }
+                }
                 let hit = self.hit_at(p.pos);
                 let (mut t, mut c, mut pl) = (-1i32, -1i32, false);
                 match hit {
@@ -353,12 +508,26 @@ impl Widget for TabBar {
                 false
             }
             PointerKind::Down if p.button == MouseButton::Left => {
+                // 清理可能残留的上一次按压 / 拖拽状态
+                if self.press_tab.get() >= 0 {
+                    self.press_tab.set(-1);
+                    self.drag_active.set(false);
+                    self.drag_to.set(-1);
+                    self.drag_marker.set(Rect::default());
+                    ctx.release_capture();
+                }
                 match self.hit_at(p.pos) {
                     TabHit::Tab(i) => {
                         {
                             let mut core = self.shared.0.borrow_mut();
                             core.activate_tab(self.pane, i);
                         }
+                        self.press_tab.set(i as i32);
+                        self.press_pos.set((p.pos.x, p.pos.y));
+                        self.drag_active.set(false);
+                        self.drag_to.set(-1);
+                        self.drag_marker.set(Rect::default());
+                        ctx.capture();
                         ctx.mark_dirty_all();
                     }
                     TabHit::Close(i) => {
@@ -390,12 +559,38 @@ impl Widget for TabBar {
                 }
                 true
             }
+            PointerKind::Up if p.button == MouseButton::Left => {
+                if self.press_tab.get() < 0 {
+                    return false;
+                }
+                let from = self.press_tab.get();
+                let was_drag = self.drag_active.get();
+                let to = self.drag_to.get();
+                self.press_tab.set(-1);
+                self.drag_active.set(false);
+                self.drag_to.set(-1);
+                self.drag_marker.set(Rect::default());
+                ctx.release_capture();
+                if was_drag && from >= 0 && to >= 0 && to != from {
+                    {
+                        let mut core = self.shared.0.borrow_mut();
+                        core.move_tab(self.pane, from as usize, to as usize);
+                    }
+                    ctx.mark_layout_dirty();
+                }
+                ctx.mark_dirty_all();
+                true
+            }
             _ => false,
         }
     }
 
     fn cursor(&self) -> CursorShape {
-        CursorShape::Arrow
+        if self.drag_active.get() {
+            CursorShape::SizeAll
+        } else {
+            CursorShape::Arrow
+        }
     }
 }
 

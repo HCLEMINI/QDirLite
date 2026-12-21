@@ -569,6 +569,28 @@ impl Core {
         }
     }
 
+    /// 拖动标签页后移动到新位置；活动标签跟随被拖动的标签或相应调整索引。
+    pub fn move_tab(&mut self, p: usize, from: usize, to: usize) {
+        let pane = &mut self.model.panes[p];
+        let len = pane.tabs.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let tab = pane.tabs.remove(from);
+        pane.tabs.insert(to, tab);
+        if pane.active == from {
+            pane.active = to;
+        } else if from < pane.active && to >= pane.active {
+            pane.active -= 1;
+        } else if from > pane.active && to <= pane.active {
+            pane.active += 1;
+        }
+        self.model.active = p;
+        self.set_msg(format!("已移动标签页到第 {} 位", to + 1));
+        self.publish();
+        self.persist();
+    }
+
     pub fn new_tab(&mut self, p: usize) {
         let target = self
             .model
