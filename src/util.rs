@@ -131,6 +131,17 @@ pub fn strip_verbatim(p: PathBuf) -> PathBuf {
     }
 }
 
+/// 返回用于「复制路径」的完整路径文本，以及用于「复制所在目录」的父目录文本。
+/// 驱动器根目录没有父目录，第二项返回 `None`。
+pub fn path_texts(path: &Path) -> (String, Option<String>) {
+    let full = path.to_string_lossy().into_owned();
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned());
+    (full, parent)
+}
+
 pub fn copy_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     let md = std::fs::symlink_metadata(src)?;
     if md.is_dir() {
@@ -214,5 +225,31 @@ pub fn downloads_dir() -> PathBuf {
         p
     } else {
         home_dir()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_texts_file() {
+        let (full, parent) = path_texts(Path::new(r"C:\Windows\System32\notepad.exe"));
+        assert_eq!(full, r"C:\Windows\System32\notepad.exe");
+        assert_eq!(parent.as_deref(), Some(r"C:\Windows\System32"));
+    }
+
+    #[test]
+    fn path_texts_folder_and_roots() {
+        let (full, parent) = path_texts(Path::new(r"C:\Windows\System32"));
+        assert_eq!(full, r"C:\Windows\System32");
+        assert_eq!(parent.as_deref(), Some(r"C:\Windows"));
+
+        let (_, parent) = path_texts(Path::new(r"C:\Windows"));
+        assert_eq!(parent.as_deref(), Some(r"C:\"));
+
+        let (full, parent) = path_texts(Path::new(r"C:\"));
+        assert_eq!(full, r"C:\");
+        assert_eq!(parent, None);
     }
 }

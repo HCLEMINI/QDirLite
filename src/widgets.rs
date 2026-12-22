@@ -12,7 +12,7 @@ use windui::text::{TextEngine, TextStyle};
 use crate::listing::{is_this_pc, Entry, HEADER_H, ROW_H};
 use crate::model::{fmt_mtime, Shared};
 use crate::sys;
-use crate::util::fmt_size;
+use crate::util::{fmt_size, path_texts};
 
 // Cobalt & Porcelain palette (same family as the native version)
 pub const C_BG: u32 = 0xE9F0F9;
@@ -778,6 +778,7 @@ impl FileList {
                 .and_then(|t| t.entries.get(i))
                 .map(|e| (e.path.clone(), e.is_dir || e.is_drive))
         });
+        let entry_paths = entry_info.as_ref().map(|(p, _)| path_texts(p));
         let is_dir_sel = entry_info.as_ref().map(|(_, is_dir)| *is_dir).unwrap_or(false);
         let (in_pc, has_clip, sel_is_drive) = {
             let core = self_shared.0.borrow();
@@ -921,6 +922,38 @@ impl FileList {
                 )
                 .enabled(has_clip && !in_pc),
             );
+            if let Some((full_path, parent_path)) = entry_paths.clone() {
+                let sh = self_shared.clone();
+                items.push(MenuItem::run(
+                    "复制路径",
+                    move |ctx| {
+                        ctx.clipboard_set(&full_path);
+                        {
+                            let mut c = sh.0.borrow_mut();
+                            c.set_msg("已复制路径到剪贴板");
+                            c.publish();
+                        }
+                        ctx.mark_dirty_all();
+                    },
+                    false,
+                ));
+                if let Some(parent_path) = parent_path {
+                    let sh = self_shared.clone();
+                    items.push(MenuItem::run(
+                        "复制所在目录",
+                        move |ctx| {
+                            ctx.clipboard_set(&parent_path);
+                            {
+                                let mut c = sh.0.borrow_mut();
+                                c.set_msg("已复制所在目录到剪贴板");
+                                c.publish();
+                            }
+                            ctx.mark_dirty_all();
+                        },
+                        false,
+                    ));
+                }
+            }
             items.push(MenuItem::separator());
             let sh = self_shared.clone();
             items.push(
